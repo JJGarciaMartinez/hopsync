@@ -14,6 +14,7 @@ import hopsync.desktop.store.Sheet.PackSettings.Section;
 import hopsync.desktop.store.UiAction;
 
 import javax.swing.JButton;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JTextField;
@@ -27,7 +28,7 @@ import java.util.function.Consumer;
  * Settings of one pack: its link, the server of a pack the player created, its game folder, and removing it from
  * HopSync. Saving a new link needs it checked first, because it may point to another pack.
  */
-public final class PackSettingsView extends JPanel {
+public final class PackSettingsView extends JPanel implements SheetParts.SheetView {
     private final Consumer<UiAction> dispatch;
     private final JLabel title = SheetParts.title("");
     private final SegmentedControl<Section> sections;
@@ -64,7 +65,6 @@ public final class PackSettingsView extends JPanel {
         SheetParts.stack(header, 12, title, sections);
         add(header, BorderLayout.NORTH);
         add(body, BorderLayout.CENTER);
-        add(bottom, BorderLayout.SOUTH);
     }
 
     /** Built once, so typing in the field keeps the focus. */
@@ -209,5 +209,10 @@ public final class PackSettingsView extends JPanel {
 
     private static boolean newLink(Sheet.PackSettings sheet, PackUiState pack) {
         return !sheet.url().trim().equals(pack.manifestUrl());
+    }
+
+    @Override
+    public JComponent footer() {
+        return bottom;
     }
 }

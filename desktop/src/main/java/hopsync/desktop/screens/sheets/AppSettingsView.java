@@ -44,7 +44,7 @@ import java.util.function.Consumer;
  * Preferences for every pack (check on start, chain the queue, parallel downloads) and the language, the GitHub
  * account used to publish created packs, and what a bug report needs to know about this copy of HopSync.
  */
-public final class AppSettingsView extends JPanel {
+public final class AppSettingsView extends JPanel implements SheetParts.SheetView {
     private final Consumer<UiAction> dispatch;
     private final SegmentedControl<Section> sections;
     private final JCheckBox checkOnStart = new JCheckBox(Messages.get("sheet.app.checkOnStart"));
@@ -110,7 +110,6 @@ public final class AppSettingsView extends JPanel {
         SheetParts.stack(header, 12, SheetParts.title(Messages.get("sheet.app.title")), sections);
         add(header, BorderLayout.NORTH);
         add(body, BorderLayout.CENTER);
-        add(bottom, BorderLayout.SOUTH);
     }
 
     /** @param appUpdate a newer release, shown on top of "Acerca de", or {@code null} */
@@ -236,5 +235,10 @@ public final class AppSettingsView extends JPanel {
             grid.add(value, c);
         }
         return grid;
+    }
+
+    @Override
+    public JComponent footer() {
+        return bottom;
     }
 }

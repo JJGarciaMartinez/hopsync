@@ -86,13 +86,14 @@ public final class SheetLayer extends JPanel {
             @Override
             public void componentResized(ComponentEvent e) {
                 setBounds(0, 0, owner.getWidth(), owner.getHeight());
+                revalidate();
             }
         });
     }
 
     /** The wizard shown in the whole window while there are no packs; call it once. */
     public JComponent firstRunWizard() {
-        return SheetParts.card(firstRunWizard);
+        return SheetParts.card(SheetParts.footed(firstRunWizard, firstRunWizard));
     }
 
     public void render(UiState state) {
@@ -157,13 +158,13 @@ public final class SheetLayer extends JPanel {
     }
 
     /**
-     * A card's size in a window of the given size: 62 % of its width within 600–720 px and 82 % of its height
-     * within 460–600 px, never larger than the window less a margin.
+     * A card's size in a window of the given size: 62 % of its width within 600–1100 px and 84 % of its height
+     * within 460–900 px, never larger than the window less a margin.
      */
     static Dimension cardSize(int windowWidth, int windowHeight) {
         int margin = UIScale.scale(24);
-        int width = Math.clamp(Math.round(windowWidth * 0.62f), UIScale.scale(600), UIScale.scale(720));
-        int height = Math.clamp(Math.round(windowHeight * 0.82f), UIScale.scale(460), UIScale.scale(600));
+        int width = Math.clamp(Math.round(windowWidth * 0.62f), UIScale.scale(600), UIScale.scale(1100));
+        int height = Math.clamp(Math.round(windowHeight * 0.84f), UIScale.scale(460), UIScale.scale(900));
         return new Dimension(Math.max(0, Math.min(width, windowWidth - margin * 2)),
             Math.max(0, Math.min(height, windowHeight - margin * 2)));
     }
