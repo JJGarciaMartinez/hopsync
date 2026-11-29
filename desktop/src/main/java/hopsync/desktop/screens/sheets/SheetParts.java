@@ -68,7 +68,27 @@ final class SheetParts {
         scroll.setOpaque(false);
         scroll.getViewport().setOpaque(false);
         scroll.getVerticalScrollBar().setUnitIncrement(UIScale.scale(16));
-        return card(scroll);
+        return card(content instanceof SheetView view ? withFooter(scroll, view) : scroll);
+    }
+
+    /** A sheet whose buttons live outside its scrolling part, so they stay visible however tall the sheet is. */
+    interface SheetView {
+        JComponent footer();
+    }
+
+    /** The sheet's content with its footer pinned under it, without any scrolling (the first-run wizard). */
+    static JPanel footed(JComponent content, SheetView view) {
+        return withFooter(content, view);
+    }
+
+    private static JPanel withFooter(JComponent content, SheetView view) {
+        JPanel footer = view.footer() instanceof JPanel panel ? panel : new JPanel(new BorderLayout());
+        footer.setBorder(BorderFactory.createEmptyBorder(14, 0, 0, 0));
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.setOpaque(false);
+        panel.add(content, BorderLayout.CENTER);
+        panel.add(footer, BorderLayout.SOUTH);
+        return panel;
     }
 
     /** Fills the card's width, and its height too whenever the sheet is shorter than the card. */

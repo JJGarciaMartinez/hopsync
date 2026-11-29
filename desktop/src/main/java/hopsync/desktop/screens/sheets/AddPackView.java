@@ -35,7 +35,7 @@ import java.util.function.Consumer;
  * pack and picks its Minecraft version and loader; step 2 picks the game folder among the launcher instances
  * found on disk or any other. Fills the window on first run and sits in a sheet later.
  */
-public final class AddPackView extends JPanel {
+public final class AddPackView extends JPanel implements SheetParts.SheetView {
     private final Consumer<UiAction> dispatch;
     private final String demoUrl;
     // The welcome title is the largest text in the app: 25 px over the 13 px UI font
@@ -94,7 +94,6 @@ public final class AddPackView extends JPanel {
         SheetParts.stack(header, 4, title, subtitle);
         add(header, BorderLayout.NORTH);
         add(body, BorderLayout.CENTER);
-        add(bottom, BorderLayout.SOUTH);
     }
 
     /**
@@ -408,5 +407,10 @@ public final class AddPackView extends JPanel {
         }
         footer.add(SheetParts.footer(buttons.toArray(JButton[]::new)), BorderLayout.EAST);
         return footer;
+    }
+
+    @Override
+    public JComponent footer() {
+        return bottom;
     }
 }

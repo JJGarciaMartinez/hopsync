@@ -16,6 +16,7 @@ import hopsync.desktop.store.UiAction;
 
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JTextField;
@@ -32,7 +33,7 @@ import java.util.function.Consumer;
  * their own files), the steps while it publishes, and the link once it is out. Without a GitHub account it says
  * so and leads to Ajustes de HopSync › Cuenta.
  */
-public final class PublishView extends JPanel {
+public final class PublishView extends JPanel implements SheetParts.SheetView {
     /** Own files named in the warning before it says how many more. */
     private static final int NAMED_FILES = 4;
 
@@ -91,7 +92,6 @@ public final class PublishView extends JPanel {
         top.add(body, BorderLayout.NORTH);
         add(header, BorderLayout.NORTH);
         add(top, BorderLayout.CENTER);
-        add(bottom, BorderLayout.SOUTH);
     }
 
     public void render(Sheet.Publish sheet, String packName, Account account) {
@@ -219,5 +219,10 @@ public final class PublishView extends JPanel {
         String shownNames = String.join(", ", names);
         return files.size() > NAMED_FILES ? Messages.get("publish.more", shownNames, files.size() - NAMED_FILES)
             : shownNames;
+    }
+
+    @Override
+    public JComponent footer() {
+        return bottom;
     }
 }
