@@ -49,6 +49,8 @@ import java.awt.event.FocusEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 
@@ -59,9 +61,10 @@ import java.util.function.Consumer;
  * the player to stop typing before it is dispatched. A result opens the mod's detail in place of the list, which
  * stays as it was for when the player goes back.
  */
-public final class AddModsView extends JPanel {
+public final class AddModsView extends JPanel implements SheetParts.SheetView {
     /** The results take whatever height the card leaves; this is only their smallest. */
     private static final int RESULTS_HEIGHT = 160;
+    private final JPanel foot = new JPanel(new BorderLayout(UIScale.scale(12), 0));
     private static final int TYPING_PAUSE_MS = 300;
     private static final String LIST = "list";
     private static final String DETAIL = "detail";
@@ -149,15 +152,14 @@ public final class AddModsView extends JPanel {
         ButtonStyle.apply(jar, ButtonStyle.SECONDARY);
         jar.addActionListener(e -> {
             String packId = shown == null ? null : shown.packId();
-            if (packId != null) {
-                FileChoosers.chooseJar(this).ifPresent(path -> dispatch.accept(new UiAction.AddOwnJar(packId, path)));
-            }
+            if (packId == null) return;
+            List<Path> jars = FileChoosers.chooseJars(this);
+            if (!jars.isEmpty()) dispatch.accept(new UiAction.AddOwnJars(packId, jars));
         });
         JButton done = SheetParts.button("addMods.done", ButtonStyle.PRIMARY, dispatch, new UiAction.CloseSheet());
         count.setForeground(Palette.textSecondary());
         count.setHorizontalAlignment(SwingConstants.RIGHT);
         count.setMinimumSize(new Dimension(0, 0));
-        JPanel foot = new JPanel(new BorderLayout(UIScale.scale(12), 0));
         foot.setOpaque(false);
         foot.add(jar, BorderLayout.WEST);
         foot.add(count, BorderLayout.CENTER);
@@ -169,7 +171,6 @@ public final class AddModsView extends JPanel {
 
         add(top, BorderLayout.NORTH);
         add(center, BorderLayout.CENTER);
-        add(foot, BorderLayout.SOUTH);
     }
 
     public void render(Sheet.AddMods sheet, String packName) {
@@ -414,5 +415,10 @@ public final class AddModsView extends JPanel {
                 return new Dimension(0, getPreferredSize().height);
             }
         };
+    }
+
+    @Override
+    public JComponent footer() {
+        return foot;
     }
 }

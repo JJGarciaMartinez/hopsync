@@ -41,6 +41,8 @@ public final class SheetLayer extends JPanel {
     private final AppSettingsView appSettings;
     private final AddModsView addMods;
     private final JPanel addModsCard;
+    private final AddConfigsView addConfigs;
+    private final JPanel addConfigsCard;
     private final PublishView publish;
     private final JPanel publishCard;
     private final JPanel wizardCard;
@@ -61,6 +63,8 @@ public final class SheetLayer extends JPanel {
         appSettingsCard = SheetParts.floatingCard(appSettings);
         addMods = new AddModsView(dispatch, images);
         addModsCard = SheetParts.floatingCard(addMods);
+        addConfigs = new AddConfigsView(dispatch);
+        addConfigsCard = SheetParts.floatingCard(addConfigs);
         publish = new PublishView(dispatch);
         publishCard = SheetParts.floatingCard(publish);
         setOpaque(false);
@@ -82,24 +86,25 @@ public final class SheetLayer extends JPanel {
             @Override
             public void componentResized(ComponentEvent e) {
                 setBounds(0, 0, owner.getWidth(), owner.getHeight());
+                revalidate();
             }
         });
     }
 
     /** The wizard shown in the whole window while there are no packs; call it once. */
     public JComponent firstRunWizard() {
-        return SheetParts.card(firstRunWizard);
+        return SheetParts.card(SheetParts.footed(firstRunWizard, firstRunWizard));
     }
 
     public void render(UiState state) {
         Sheet sheet = state.sheet();
         JComponent card = switch (sheet) {
             case Sheet.AddPack add when add.firstRun() -> {
-                firstRunWizard.render(add);
+                firstRunWizard.render(add, state.account());
                 yield null;
             }
             case Sheet.AddPack add -> {
-                wizard.render(add);
+                wizard.render(add, state.account());
                 yield wizardCard;
             }
             case Sheet.PackSettings settings -> {
@@ -123,10 +128,17 @@ public final class SheetLayer extends JPanel {
                 addMods.render(mods, pack.displayName());
                 yield addModsCard;
             }
+            case Sheet.AddConfigs configs -> {
+                PackUiState pack = state.packs().get(configs.packId());
+                if (pack == null) yield null;
+                addConfigs.render(configs, pack.displayName());
+                yield addConfigsCard;
+            }
             case null -> null;
         };
         if (card == shownCard) return;
         if (shownCard == addModsCard) addMods.reset();
+        if (shownCard == addConfigsCard) addConfigs.reset();
         if (shownCard == publishCard) publish.reset();
         shownCard = card;
         removeAll();
@@ -146,13 +158,13 @@ public final class SheetLayer extends JPanel {
     }
 
     /**
-     * A card's size in a window of the given size: 62 % of its width within 600–720 px and 82 % of its height
-     * within 460–600 px, never larger than the window less a margin.
+     * A card's size in a window of the given size: 62 % of its width within 600–1100 px and 84 % of its height
+     * within 460–900 px, never larger than the window less a margin.
      */
     static Dimension cardSize(int windowWidth, int windowHeight) {
         int margin = UIScale.scale(24);
-        int width = Math.clamp(Math.round(windowWidth * 0.62f), UIScale.scale(600), UIScale.scale(720));
-        int height = Math.clamp(Math.round(windowHeight * 0.82f), UIScale.scale(460), UIScale.scale(600));
+        int width = Math.clamp(Math.round(windowWidth * 0.62f), UIScale.scale(600), UIScale.scale(1100));
+        int height = Math.clamp(Math.round(windowHeight * 0.84f), UIScale.scale(460), UIScale.scale(900));
         return new Dimension(Math.max(0, Math.min(width, windowWidth - margin * 2)),
             Math.max(0, Math.min(height, windowHeight - margin * 2)));
     }

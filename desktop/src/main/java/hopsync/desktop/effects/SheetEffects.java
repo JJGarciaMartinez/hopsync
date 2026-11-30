@@ -5,13 +5,19 @@ import hopsync.core.catalog.ProjectDetails;
 import hopsync.core.failure.SyncException;
 import hopsync.core.failure.SyncFailure;
 import hopsync.core.failure.SyncFailures;
+import hopsync.core.manifest.ConfigRoot;
 import hopsync.core.manifest.PackInfo;
+import hopsync.core.pack.ConfigMode;
 import hopsync.core.pack.Pack;
 import hopsync.core.pack.PackDefinition;
 import hopsync.core.pack.PackRegistry;
 import hopsync.core.pack.PackSource;
 import hopsync.core.port.ModCatalog;
+import hopsync.core.port.PackOwnership;
+import hopsync.core.sync.ConfigUnits;
 import hopsync.core.usecase.PackEditor;
+import hopsync.core.usecase.PackImporter;
+import hopsync.core.util.SafePaths;
 import hopsync.desktop.config.AppVersion;
 import hopsync.desktop.i18n.Messages;
 import hopsync.desktop.logging.Logging;
@@ -32,9 +38,15 @@ import java.awt.datatransfer.StringSelection;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 /**
  * Side effects of the sheets: checking a pack link, finding launcher instances, telling which pack uses a
@@ -50,6 +62,10 @@ final class SheetEffects {
     private final ManifestService manifests;
     private final ModCatalog catalog;
     private final PackEditor editor;
+    private final PackImporter importer;
+    /** A recovery downloads for minutes; a second click on "Recuperar" must not start another one. */
+    private final AtomicBoolean recovering = new AtomicBoolean();
+    private final PackOwnership ownership;
     /** The sheet open before the action being handled; closing the add-mods sheet needs to know what it added. */
     private Sheet previous;
     private final InstanceFinder instances;
@@ -67,7 +83,7 @@ final class SheetEffects {
      * @param writing     whether a pack is writing files right now, when its settings cannot change
      */
     SheetEffects(Store store, PackRegistry registry, ManifestService manifests, ModCatalog catalog, PackEditor editor,
-                 InstanceFinder instances,
+                 PackImporter importer, PackOwnership ownership, InstanceFinder instances,
                  java.util.concurrent.Executor background, Path settingsFile, Runnable reloadPacks,
                  Consumer<String> checkPack, Consumer<String> dropUpdate, Predicate<String> writing) {
         this.store = store;
@@ -75,6 +91,8 @@ final class SheetEffects {
         this.manifests = manifests;
         this.catalog = catalog;
         this.editor = editor;
+        this.importer = importer;
+        this.ownership = ownership;
         this.instances = instances;
         this.background = background;
         this.settingsFile = settingsFile;
@@ -104,8 +122,12 @@ final class SheetEffects {
                 loadDetail(sheet, a.project());
             case UiAction.AddCatalogMod a when state.sheet() instanceof Sheet.AddMods sheet
                 && sheet.adding().contains(a.projectId()) -> addCatalogMod(sheet.packId(), a.projectId());
-            // Outside the sheet nothing else will check the pack, so the jar is checked at once
-            case UiAction.AddOwnJar a -> addOwnJar(a.packId(), a.jar(), !(state.sheet() instanceof Sheet.AddMods));
+            // Outside the sheet nothing else will check the pack, so the jars are checked at once
+            case UiAction.OpenAddConfigs a when state.sheet() instanceof Sheet.AddConfigs sheet -> scanConfigs(sheet.packId());
+            case UiAction.ConfigPathsPicked a -> candidatesFrom(a.packId(), a.paths());
+            case UiAction.ConfirmAddConfigs a when state.sheet() instanceof Sheet.AddConfigs sheet && sheet.saving() ->
+                addConfigs(sheet);
+            case UiAction.AddOwnJars a -> addOwnJars(a.packId(), a.jars(), !(state.sheet() instanceof Sheet.AddMods));
             // What was added reaches the game folder through the usual check and review
             case UiAction.CloseSheet a when previous instanceof Sheet.AddMods closed && state.sheet() == null
                 && closed.added() > 0 -> checkPack.accept(closed.packId());
@@ -114,6 +136,10 @@ final class SheetEffects {
             case UiAction.CheckLink a -> fetchLink(state.sheet());
             case UiAction.StartFromScratch a when state.sheet() instanceof Sheet.AddPack wizard
                 && wizard.creation() != null && wizard.creation().versions() == null -> loadGameVersions();
+            case UiAction.StartRecovery a when state.sheet() instanceof Sheet.AddPack wizard
+                && wizard.recovery() != null && wizard.recovery().repos() == null -> loadOwnedRepos();
+            case UiAction.GitHubConnected a when state.sheet() instanceof Sheet.AddPack wizard
+                && wizard.recovery() != null -> loadOwnedRepos();
             case UiAction.WizardNext a when state.sheet() instanceof Sheet.AddPack wizard && wizard.step() == 2 ->
                 findFolders();
             case UiAction.ChooseFolder a -> checkFolder(a.path(), state.sheet());
@@ -135,11 +161,34 @@ final class SheetEffects {
             case null, default -> null;
         };
         if (!(link instanceof LinkCheck.Checking checking)) return;
+        boolean adding = sheet instanceof Sheet.AddPack;
         background.execute(() -> {
             try {
                 store.dispatch(new UiAction.LinkChecked(checking.url(), manifests.fetchManifest(checking.url())));
             } catch (Exception e) {
                 store.dispatch(new UiAction.LinkFailed(checking.url(), SyncFailures.from(e, "")));
+                return;
+            }
+            if (adding) findOwner(checking.url());
+        });
+    }
+
+    /** A link of the player's own repository can be added for editing; failing to tell only means it is followed. */
+    private void findOwner(String url) {
+        try {
+            ownership.ownedRepoOf(url).ifPresent(repo -> store.dispatch(new UiAction.LinkOwnerFound(url, repo)));
+        } catch (IOException | RuntimeException e) {
+            LOG.log(System.Logger.Level.WARNING, "Could not tell whether " + url + " is the player's own pack", e);
+        }
+    }
+
+    private void loadOwnedRepos() {
+        background.execute(() -> {
+            try {
+                store.dispatch(new UiAction.RecoveryLoaded(ownership.ownedRepos()));
+            } catch (Exception e) {
+                LOG.log(System.Logger.Level.WARNING, "Could not list the player's published packs", e);
+                store.dispatch(new UiAction.RecoveryFailed(SyncFailures.from(e, "")));
             }
         });
     }
@@ -227,16 +276,123 @@ final class SheetEffects {
         });
     }
 
-    private void addOwnJar(String packId, Path jar, boolean checkAfter) {
+    private static final int MAX_SCANNED_FILES = 2000;
+
+    /** What the pack's game folder offers: the top-level entries of {@code config/} and the allowed game files. */
+    private void scanConfigs(String packId) {
+        background.execute(() -> registry.find(packId).ifPresent(pack -> {
+            try {
+                List<Sheet.AddConfigs.Candidate> found = new ArrayList<>();
+                Path config = pack.paths().config();
+                if (Files.isDirectory(config)) {
+                    try (Stream<Path> entries = Files.list(config)) {
+                        for (Path entry : entries.sorted().toList()) {
+                            candidate(entry, ConfigRoot.CONFIG, false).ifPresent(found::add);
+                        }
+                    }
+                }
+                for (String name : ConfigUnits.GAME_FILES.stream().sorted().toList()) {
+                    candidate(pack.paths().gameDir().resolve(name), ConfigRoot.GAME, false).ifPresent(found::add);
+                }
+                store.dispatch(new UiAction.ConfigCandidatesFound(packId, found));
+            } catch (IOException | RuntimeException e) {
+                LOG.log(System.Logger.Level.WARNING, "Could not look through the game folder of pack " + packId, e);
+                store.dispatch(new UiAction.ConfigsAddFailed(packId, SyncFailures.from(e, "")));
+            }
+        }));
+    }
+
+    /** Files and folders the player picked from the computer; ticked, since they chose them. */
+    private void candidatesFrom(String packId, List<Path> paths) {
         background.execute(() -> {
             try {
-                String file = editor.addOwnJar(packId, jar);
-                store.dispatch(new UiAction.ModAdded(null, new Sheet.Added(file, List.of()),
-                    editor.catalogProjects(packId)));
+                List<Sheet.AddConfigs.Candidate> found = new ArrayList<>();
+                for (Path path : paths) {
+                    ConfigRoot root = ConfigUnits.GAME_FILES.contains(String.valueOf(path.getFileName()))
+                        && Files.isRegularFile(path) ? ConfigRoot.GAME : ConfigRoot.CONFIG;
+                    candidate(path, root, true).ifPresent(found::add);
+                }
+                store.dispatch(new UiAction.ConfigCandidatesFound(packId, found));
+            } catch (IOException | RuntimeException e) {
+                LOG.log(System.Logger.Level.WARNING, "Could not read the picked configs " + paths, e);
+                store.dispatch(new UiAction.ConfigsAddFailed(packId, SyncFailures.from(e, "")));
+            }
+        });
+    }
+
+    private static java.util.Optional<Sheet.AddConfigs.Candidate> candidate(Path path, ConfigRoot root, boolean picked)
+            throws IOException {
+        String name = String.valueOf(path.getFileName());
+        if (Files.isSymbolicLink(path) || !SafePaths.isSafeFileName(name)
+            || !(Files.isRegularFile(path) || root == ConfigRoot.CONFIG && Files.isDirectory(path))) {
+            return java.util.Optional.empty();
+        }
+        boolean folder = Files.isDirectory(path);
+        int files = 1;
+        long bytes = folder ? 0 : Files.size(path);
+        if (folder) {
+            files = 0;
+            try (Stream<Path> tree = Files.walk(path)) {
+                for (Path file : tree.filter(Files::isRegularFile).limit(MAX_SCANNED_FILES).toList()) {
+                    files++;
+                    bytes += Files.size(file);
+                }
+            }
+        }
+        return java.util.Optional.of(new Sheet.AddConfigs.Candidate(path, root, name, folder, files, bytes, picked,
+            root == ConfigRoot.GAME ? ConfigMode.OPTIONAL : ConfigMode.IF_MISSING));
+    }
+
+    private void addConfigs(Sheet.AddConfigs sheet) {
+        String packId = sheet.packId();
+        List<Sheet.AddConfigs.Candidate> picked = sheet.picked();
+        background.execute(() -> {
+            try {
+                Map<ConfigMode, List<PackEditor.ConfigSource>> byMode = new EnumMap<>(ConfigMode.class);
+                for (Sheet.AddConfigs.Candidate candidate : picked) {
+                    byMode.computeIfAbsent(candidate.mode(), mode -> new ArrayList<>())
+                        .add(new PackEditor.ConfigSource(candidate.path(), candidate.root()));
+                }
+                List<String> added = new ArrayList<>();
+                List<String> rejected = new ArrayList<>();
+                for (Map.Entry<ConfigMode, List<PackEditor.ConfigSource>> group : byMode.entrySet()) {
+                    PackEditor.Configs result = editor.addConfigs(packId, group.getValue(), group.getKey());
+                    added.addAll(result.added());
+                    rejected.addAll(result.rejected());
+                }
+                if (!rejected.isEmpty()) {
+                    LOG.log(System.Logger.Level.WARNING, "Skipped " + rejected + " for pack " + packId);
+                }
+                store.dispatch(new UiAction.ConfigsAdded(packId, added, rejected));
+                store.dispatch(new UiAction.ShowToast(rejected.isEmpty()
+                    ? Messages.get("toast.configsAdded", added.size())
+                    : Messages.get("toast.configsSkipped", added.size(), Messages.list(rejected))));
+                checkPack.accept(packId);
+            } catch (Exception e) {
+                LOG.log(System.Logger.Level.WARNING, "Could not add configs to pack " + packId, e);
+                store.dispatch(new UiAction.ConfigsAddFailed(packId, SyncFailures.from(e, "")));
+            }
+        });
+    }
+
+    private void addOwnJars(String packId, List<Path> jars, boolean checkAfter) {
+        background.execute(() -> {
+            try {
+                PackEditor.OwnJars result = editor.addOwnJars(packId, jars);
+                if (!result.rejected().isEmpty()) {
+                    LOG.log(System.Logger.Level.WARNING, "Skipped " + result.rejected() + " for pack " + packId);
+                }
+                Set<String> projects = editor.catalogProjects(packId);
+                // One action per jar keeps the sheet's count right; the last one names them all
+                List<String> added = result.added();
+                for (int i = 0; i < added.size(); i++) {
+                    String title = i == added.size() - 1 ? String.join(", ", added) : added.get(i);
+                    store.dispatch(new UiAction.ModAdded(null, new Sheet.Added(title, List.of()), projects));
+                }
                 if (checkAfter) checkPack.accept(packId);
             } catch (Exception e) {
-                LOG.log(System.Logger.Level.WARNING, "Could not add " + jar + " to pack " + packId, e);
-                store.dispatch(new UiAction.ModAddFailed(null, SyncFailures.from(e, jar.toString())));
+                LOG.log(System.Logger.Level.WARNING, "Could not add " + jars + " to pack " + packId, e);
+                store.dispatch(new UiAction.ModAddFailed(null, SyncFailures.from(e, jars.getFirst().toString())));
             }
         });
     }
@@ -279,22 +435,68 @@ final class SheetEffects {
             if (wizard.creation().ready()) createPack(wizard.creation(), wizard.chosen().path());
             return;
         }
+        Path folder = wizard.chosen().path();
+        if (wizard.recovery() != null) {
+            if (wizard.recovery().chosen() != null) recoverPack(wizard.recovery().chosen(), folder, null);
+            return;
+        }
         if (!(wizard.link() instanceof LinkCheck.Valid valid)) {
             return;
         }
-        Path folder = wizard.chosen().path();
+        if (wizard.ownRepo() != null) {
+            recoverPack(wizard.ownRepo(), folder, valid);
+        } else {
+            background.execute(() -> followLink(valid, folder));
+        }
+    }
+
+    private void followLink(LinkCheck.Valid valid, Path folder) {
+        try {
+            checkWritable(folder);
+            Pack added = registry.add(valid.url(), folder);
+            registry.rememberName(added.id(), valid.info().name());
+            registry.select(added.id());
+            store.dispatch(new UiAction.SheetSaved());
+            reloadPacks.run();
+            checkPack.accept(added.id());
+        } catch (IOException | RuntimeException e) {
+            LOG.log(System.Logger.Level.WARNING, "Could not add the pack " + valid.url(), e);
+            store.dispatch(new UiAction.SheetFailed(SyncFailures.from(e, folder.toString())));
+        }
+    }
+
+    /**
+     * Brings the player's published pack back for editing.
+     *
+     * @param followed the checked link the repository came from: a repository HopSync did not create has no
+     *                 {@code hopsync.toml}, so the link is followed as any other; {@code null} when the player
+     *                 picked the repository
+     */
+    private void recoverPack(String repo, Path folder, LinkCheck.Valid followed) {
+        if (!recovering.compareAndSet(false, true)) {
+            return;
+        }
         background.execute(() -> {
             try {
                 checkWritable(folder);
-                Pack added = registry.add(valid.url(), folder);
-                registry.rememberName(added.id(), valid.info().name());
+                Pack added = importer.importPack(repo, folder,
+                    progress -> store.dispatch(new UiAction.RecoveryProgress(progress.done(), progress.total())));
                 registry.select(added.id());
                 store.dispatch(new UiAction.SheetSaved());
                 reloadPacks.run();
                 checkPack.accept(added.id());
-            } catch (IOException | RuntimeException e) {
-                LOG.log(System.Logger.Level.WARNING, "Could not add the pack " + valid.url(), e);
+            } catch (SyncException e) {
+                if (followed != null && e.failure() instanceof SyncFailure.NotAHopSyncRepo) {
+                    followLink(followed, folder);
+                    return;
+                }
+                LOG.log(System.Logger.Level.WARNING, "Could not recover the pack " + repo, e);
                 store.dispatch(new UiAction.SheetFailed(SyncFailures.from(e, folder.toString())));
+            } catch (IOException | RuntimeException e) {
+                LOG.log(System.Logger.Level.WARNING, "Could not recover the pack " + repo, e);
+                store.dispatch(new UiAction.SheetFailed(SyncFailures.from(e, folder.toString())));
+            } finally {
+                recovering.set(false);
             }
         });
     }

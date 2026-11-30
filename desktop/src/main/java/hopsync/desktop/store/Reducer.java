@@ -2,9 +2,11 @@ package hopsync.desktop.store;
 
 import hopsync.core.event.SyncEvent;
 import hopsync.core.manifest.ConfigEntry;
+import hopsync.core.manifest.ConfigRoot;
 import hopsync.core.manifest.Manifest;
 import hopsync.core.manifest.ModEntry;
 import hopsync.core.pack.Pack;
+import hopsync.core.publish.FetchProgress;
 import hopsync.core.sync.SyncPlan;
 import hopsync.desktop.store.PackUiState.Progress;
 import hopsync.desktop.store.PackUiState.Result;
@@ -43,6 +45,7 @@ public final class Reducer {
             case UiAction.CheckPack a -> state;
             case UiAction.CheckAll a -> state;
             case UiAction.ConfirmPlan a -> state;
+            case UiAction.TogglePick a -> updatePack(state, a.packId(), pack -> pack.withPickToggled(a.unit()));
             case UiAction.DismissPlan a -> state;
             case UiAction.CancelUpdate a -> state;
             case UiAction.ContinueUpdate a -> state;
@@ -62,12 +65,26 @@ public final class Reducer {
             case UiAction.CloseModVersions a -> state.withModVersions(null);
             case UiAction.ChangeModVersion a -> state.withModVersions(null);
             case UiAction.RemoveModFromPack a -> state.withExpandedRow(null);
+            case UiAction.SetConfigMode a -> state.withExpandedRow(null);
+            case UiAction.RemoveConfig a -> state.withExpandedRow(null);
             case UiAction.OpenSettings a -> state.packs().isEmpty() ? state.withSheet(Sheet.AddPack.start(true))
                 : openPackSettings(state, Sheet.PackSettings.Section.LINK);
             case UiAction.AddPack a -> state.withSheet(Sheet.AddPack.start(state.packs().isEmpty()));
             case UiAction.AskRemovePack a -> state.packs().isEmpty() ? state
                 : openPackSettings(state, Sheet.PackSettings.Section.REMOVE);
             case UiAction.OpenAddMods a -> openAddMods(state, a.packId());
+            case UiAction.OpenAddConfigs a -> openAddConfigs(state, a.packId());
+            case UiAction.ConfigCandidatesFound a -> updateAddConfigs(state, a.packId(), sheet -> sheet.withFound(a.found()));
+            case UiAction.ConfigPathsPicked a -> state;
+            case UiAction.ToggleConfigCandidate a -> updateAddConfigs(state, null, sheet -> sheet.withChange(a.key(),
+                c -> c.with(!c.picked(), c.mode())));
+            case UiAction.SetCandidateMode a -> updateAddConfigs(state, null, sheet -> sheet.withChange(a.key(),
+                c -> c.root() == ConfigRoot.GAME ? c : c.with(true, a.mode())));
+            case UiAction.ConfirmAddConfigs a -> updateAddConfigs(state, a.packId(), sheet -> sheet.canAdd()
+                ? sheet.withSaving() : sheet);
+            case UiAction.ConfigsAdded a -> state.sheet() instanceof Sheet.AddConfigs sheet
+                && sheet.packId().equals(a.packId()) ? state.withSheet(null) : state;
+            case UiAction.ConfigsAddFailed a -> updateAddConfigs(state, a.packId(), sheet -> sheet.withError(a.failure()));
             case UiAction.SearchMods a -> updateAddMods(state, sheet -> sheet.query().equals(a.query()) ? sheet
                 : sheet.withQuery(a.query()));
             // Only the answer for the words still typed counts
@@ -79,7 +96,7 @@ public final class Reducer {
                 ? sheet.withInPack(a.projects()) : sheet);
             case UiAction.AddCatalogMod a -> updateAddMods(state, sheet -> sheet.inPack() != null
                 && sheet.inPack().contains(a.projectId()) ? sheet : sheet.withAdding(a.projectId()));
-            case UiAction.AddOwnJar a -> state;
+            case UiAction.AddOwnJars a -> state;
             case UiAction.OpenModDetail a -> updateAddMods(state, sheet -> sheet.withDetail(Sheet.ModDetail.loading(a.project())));
             case UiAction.ModDetailLoaded a -> updateAddMods(state, sheet -> isOpen(sheet, a.projectId())
                 ? sheet.withDetail(new Sheet.ModDetail(sheet.detail().project(), a.details(), a.version(), a.needs(),
@@ -98,8 +115,8 @@ public final class Reducer {
             case UiAction.Escape a when state.sheet() instanceof Sheet.AddMods sheet && sheet.detail() != null ->
                 state.withSheet(sheet.withoutDetail());
             case UiAction.Escape a -> reduce(state, new UiAction.CloseSheet());
-            case UiAction.CloseSheet a -> state.sheet() instanceof Sheet.AddPack wizard && wizard.firstRun() ? state
-                : state.withSheet(null);
+            case UiAction.CloseSheet a -> state.sheet() instanceof Sheet.AddPack wizard
+                && (wizard.firstRun() || wizard.working() != null) ? state : state.withSheet(null);
             case UiAction.SheetSaved a -> state.withSheet(null);
             case UiAction.SheetFailed a -> switch (state.sheet()) {
                 case Sheet.AddPack wizard -> state.withSheet(wizard.withError(a.failure()));
@@ -121,13 +138,21 @@ public final class Reducer {
                 ? state.withSheet(wizard.withCreation(wizard.creation() == null ? Sheet.Creation.start()
                     : wizard.creation().withVersionsError(null)))
                 : state;
+            case UiAction.StartRecovery a -> state.sheet() instanceof Sheet.AddPack wizard
+                ? state.withSheet(wizard.withRecovery(Sheet.Recovery.start())) : state;
+            case UiAction.RecoveryLoaded a -> updateRecovery(state, recovery -> recovery.withRepos(a.repos()));
+            case UiAction.RecoveryFailed a -> updateRecovery(state, recovery -> recovery.withError(a.failure()));
+            case UiAction.ChooseRecoveryRepo a -> updateRecovery(state, recovery -> recovery.withChosen(a.repo()));
+            case UiAction.LinkOwnerFound a -> state.sheet() instanceof Sheet.AddPack wizard
+                && wizard.link() instanceof LinkCheck.Valid valid && valid.url().equals(a.url())
+                ? state.withSheet(wizard.withOwnRepo(a.repo())) : state;
             case UiAction.UseLink a -> state.sheet() instanceof Sheet.AddPack wizard
                 ? state.withSheet(wizard.withCreation(null)) : state;
             case UiAction.EditNewPack a -> updateCreation(state,
                 creation -> creation.withDetails(a.name(), a.minecraft(), a.loader(), a.server()));
             case UiAction.GameVersionsLoaded a -> updateCreation(state, creation -> creation.withVersions(a.versions()));
             case UiAction.GameVersionsFailed a -> updateCreation(state, creation -> creation.withVersionsError(a.failure()));
-            case UiAction.WizardBack a -> state.sheet() instanceof Sheet.AddPack wizard
+            case UiAction.WizardBack a -> state.sheet() instanceof Sheet.AddPack wizard && wizard.working() == null
                 ? state.withSheet(wizard.withStep(1)) : state;
             case UiAction.FoldersFound a -> state.sheet() instanceof Sheet.AddPack wizard && wizard.step() == 2
                 ? state.withSheet(wizard.withFolders(a.folders())) : state;
@@ -139,8 +164,11 @@ public final class Reducer {
                 && !a.address().equals(settings.server()) ? state.withSheet(settings.withServer(a.address())) : state;
             case UiAction.SetPreferences a -> state.sheet() instanceof Sheet.AppSettings settings
                 ? state.withSheet(new Sheet.AppSettings(settings.section(), a.preferences())) : state;
-            // Saved by Effects, which answers with SheetSaved or SheetFailed
-            case UiAction.FinishAddPack a -> state;
+            // Saved by Effects, which answers with SheetSaved or SheetFailed; a recovery takes long, so it shows at once
+            case UiAction.FinishAddPack a -> state.sheet() instanceof Sheet.AddPack wizard && recovers(wizard)
+                ? state.withSheet(wizard.withWorking(new FetchProgress(0, 0))) : state;
+            case UiAction.RecoveryProgress a -> state.sheet() instanceof Sheet.AddPack wizard && wizard.working() != null
+                ? state.withSheet(wizard.withWorking(new FetchProgress(a.done(), a.total()))) : state;
             case UiAction.SavePackSettings a -> state;
             case UiAction.SaveAppSettings a -> state;
             case UiAction.CopyDiagnostics a -> state;
@@ -376,6 +404,20 @@ public final class Reducer {
         return state.withSheet(Sheet.AddMods.start(packId, pack.packInfo().minecraft(), pack.packInfo().loader()));
     }
 
+    private static UiState openAddConfigs(UiState state, String packId) {
+        PackUiState pack = state.packs().get(packId);
+        if (pack == null || !pack.created() || pack.phase().isWriting()) {
+            return state;
+        }
+        return state.withSheet(Sheet.AddConfigs.start(packId));
+    }
+
+    /** @param packId the pack the answer is for, or {@code null} for an action that is the open sheet's own */
+    private static UiState updateAddConfigs(UiState state, String packId, UnaryOperator<Sheet.AddConfigs> change) {
+        return state.sheet() instanceof Sheet.AddConfigs sheet && (packId == null || sheet.packId().equals(packId))
+            ? state.withSheet(change.apply(sheet)) : state;
+    }
+
     private static boolean isOpen(Sheet.AddMods sheet, String projectId) {
         return sheet.detail() != null && sheet.detail().project().id().equals(projectId);
     }
@@ -422,7 +464,24 @@ public final class Reducer {
     private static UiState updateCreation(UiState state, UnaryOperator<Sheet.Creation> change) {
         return state.sheet() instanceof Sheet.AddPack wizard && wizard.creation() != null
             ? state.withSheet(new Sheet.AddPack(wizard.firstRun(), wizard.step(), wizard.url(), wizard.link(),
-                wizard.folders(), wizard.chosen(), wizard.error(), change.apply(wizard.creation())))
+                wizard.folders(), wizard.chosen(), wizard.error(), change.apply(wizard.creation()), null,
+                wizard.ownRepo(), wizard.working()))
+            : state;
+    }
+
+    /** Step 2 of a wizard that brings a published pack back, with a folder it can use and nothing already running. */
+    private static boolean recovers(Sheet.AddPack wizard) {
+        boolean recovering = wizard.recovery() != null ? wizard.recovery().chosen() != null
+            : wizard.creation() == null && wizard.link() instanceof LinkCheck.Valid && wizard.ownRepo() != null;
+        return recovering && wizard.step() == 2 && wizard.working() == null && wizard.chosen() != null
+            && wizard.chosen().isFree();
+    }
+
+    private static UiState updateRecovery(UiState state, UnaryOperator<Sheet.Recovery> change) {
+        return state.sheet() instanceof Sheet.AddPack wizard && wizard.recovery() != null
+            ? state.withSheet(new Sheet.AddPack(wizard.firstRun(), wizard.step(), wizard.url(), wizard.link(),
+                wizard.folders(), wizard.chosen(), wizard.error(), null, change.apply(wizard.recovery()),
+                wizard.ownRepo(), wizard.working()))
             : state;
     }
 

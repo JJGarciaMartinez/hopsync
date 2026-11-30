@@ -4,12 +4,18 @@ import hopsync.core.catalog.CatalogProject;
 import hopsync.core.catalog.CatalogVersion;
 import hopsync.core.catalog.ProjectDetails;
 import hopsync.core.failure.SyncFailure;
+import hopsync.core.manifest.ConfigRoot;
 import hopsync.core.manifest.PackInfo;
+import hopsync.core.pack.ConfigMode;
+import hopsync.core.publish.FetchProgress;
 import hopsync.core.publish.PublishStep;
 
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.HashSet;
+import java.util.function.UnaryOperator;
 
 /**
  * A sheet open on top of the window. Everything it shows lives here, so it renders like any other view.
@@ -17,57 +23,102 @@ import java.util.HashSet;
 public sealed interface Sheet {
 
     /**
-     * The add-pack wizard: step 1 checks the link, or describes a new pack when the player starts from
-     * scratch; step 2 picks the folder.
+     * The add-pack wizard: step 1 checks the link, describes a new pack when the player starts from scratch, or
+     * picks one of their published packs to recover; step 2 picks the folder.
      *
      * @param firstRun shown in the whole window while there are no packs; cannot be closed
      * @param folders  folders found on disk, {@code null} while they are being looked for
      * @param chosen   the folder picked in step 2, or {@code null}
      * @param error    why saving failed, or {@code null}
      * @param creation the new pack being described, or {@code null} when adding a pack by its link
+     * @param recovery the player's published packs being picked, or {@code null}; never together with a creation
+     * @param ownRepo  the player's own repository the checked link comes from, or {@code null}: saving the link then
+     *                 recovers the pack for editing instead of only following it
      */
     record AddPack(boolean firstRun, int step, String url, LinkCheck link, List<GameFolder> folders,
-                   GameFolder chosen, SyncFailure error, Creation creation) implements Sheet {
+                   GameFolder chosen, SyncFailure error, Creation creation, Recovery recovery,
+                   String ownRepo, FetchProgress working) implements Sheet {
 
         public static AddPack start(boolean firstRun) {
-            return new AddPack(firstRun, 1, "", new LinkCheck.Unchecked(), null, null, null, null);
+            return new AddPack(firstRun, 1, "", new LinkCheck.Unchecked(), null, null, null, null, null, null, null);
         }
 
-        /** Step 1 can move on: a checked link, or a new pack with a name, a Minecraft version and a loader. */
+        /** Step 1 can move on: a checked link, a repository picked to recover, or a new pack that is described. */
         public boolean canContinue() {
-            return creation == null ? link instanceof LinkCheck.Valid : creation.ready();
+            if (creation != null) return creation.ready();
+            if (recovery != null) return recovery.chosen() != null;
+            return link instanceof LinkCheck.Valid;
         }
 
         AddPack withCreation(Creation newCreation) {
-            return new AddPack(firstRun, 1, url, link, folders, chosen, null, newCreation);
+            return new AddPack(firstRun, 1, url, link, folders, chosen, null, newCreation, null, ownRepo, working);
+        }
+
+        AddPack withRecovery(Recovery newRecovery) {
+            return new AddPack(firstRun, 1, url, link, folders, chosen, null, null, newRecovery, ownRepo, working);
         }
 
         AddPack withUrl(String newUrl, LinkCheck newLink) {
-            return new AddPack(firstRun, step, newUrl, newLink, folders, chosen, error, creation);
+            return new AddPack(firstRun, step, newUrl, newLink, folders, chosen, error, creation, recovery, null, working);
         }
 
         AddPack withLink(LinkCheck newLink) {
-            return new AddPack(firstRun, step, url, newLink, folders, chosen, error, creation);
+            return new AddPack(firstRun, step, url, newLink, folders, chosen, error, creation, recovery, ownRepo, working);
+        }
+
+        AddPack withOwnRepo(String repo) {
+            return new AddPack(firstRun, step, url, link, folders, chosen, error, creation, recovery, repo, working);
         }
 
         AddPack withStep(int newStep) {
             return new AddPack(firstRun, newStep, url, link, newStep == 2 ? null : folders, newStep == 2 ? null : chosen,
-                null, creation);
+                null, creation, recovery, ownRepo, working);
         }
 
         AddPack withFolders(List<GameFolder> found) {
             // Preselect the first free folder, as the design does
             GameFolder first = found.stream().filter(GameFolder::isFree).findFirst().orElse(null);
             return new AddPack(firstRun, step, url, link, List.copyOf(found), chosen != null ? chosen : first, error,
-                creation);
+                creation, recovery, ownRepo, working);
         }
 
         AddPack withChosen(GameFolder folder) {
-            return new AddPack(firstRun, step, url, link, folders, folder, null, creation);
+            return new AddPack(firstRun, step, url, link, folders, folder, null, creation, recovery, ownRepo, working);
+        }
+
+        AddPack withWorking(FetchProgress progress) {
+            return new AddPack(firstRun, step, url, link, folders, chosen, error, creation, recovery, ownRepo, progress);
         }
 
         AddPack withError(SyncFailure failure) {
-            return new AddPack(firstRun, step, url, link, folders, chosen, failure, creation);
+            return new AddPack(firstRun, step, url, link, folders, chosen, failure, creation, recovery, ownRepo, null);
+        }
+    }
+
+    /**
+     * The player's published packs, offered to bring back for editing.
+     *
+     * @param repos  their repositories as {@code owner/name}, {@code null} while they are being looked for
+     * @param chosen the repository picked, or {@code null}
+     * @param error  why the list could not be loaded, or {@code null}; {@code GitHubSignedOut} asks to connect
+     */
+    record Recovery(List<String> repos, String chosen, SyncFailure error) {
+
+        public static Recovery start() {
+            return new Recovery(null, null, null);
+        }
+
+        /** Preselects the repository when there is only one. */
+        Recovery withRepos(List<String> found) {
+            return new Recovery(List.copyOf(found), found.size() == 1 ? found.getFirst() : chosen, null);
+        }
+
+        Recovery withChosen(String repo) {
+            return new Recovery(repos, repo, error);
+        }
+
+        Recovery withError(SyncFailure failure) {
+            return new Recovery(repos, chosen, failure);
         }
     }
 
@@ -237,6 +288,74 @@ public sealed interface Sheet {
 
         AddMods withoutDetail() {
             return withDetail(null);
+        }
+    }
+
+    /**
+     * Choosing the files and folders to share with a created pack's players.
+     *
+     * @param candidates what can be added: found in the pack's game folder or picked from the computer
+     * @param scanning   the game folder is still being looked through
+     * @param saving     the picked ones are being copied into the pack
+     * @param error      why adding failed, or {@code null}
+     */
+    record AddConfigs(String packId, List<Candidate> candidates, boolean scanning, boolean saving,
+                      SyncFailure error) implements Sheet {
+
+        /**
+         * @param path   where it is on this computer
+         * @param folder a folder of {@code config/} rather than a single file
+         * @param files  files it holds (1 for a file)
+         * @param mode   how it would be installed; a game file is always optional
+         */
+        public record Candidate(Path path, ConfigRoot root, String name, boolean folder, int files, long bytes,
+                                boolean picked, ConfigMode mode) {
+            public String key() {
+                return root.json() + ":" + name;
+            }
+
+            Candidate with(boolean nowPicked, ConfigMode newMode) {
+                return new Candidate(path, root, name, folder, files, bytes, nowPicked, newMode);
+            }
+        }
+
+        public AddConfigs {
+            candidates = List.copyOf(candidates);
+        }
+
+        public static AddConfigs start(String packId) {
+            return new AddConfigs(packId, List.of(), true, false, null);
+        }
+
+        public List<Candidate> picked() {
+            return candidates.stream().filter(Candidate::picked).toList();
+        }
+
+        public boolean canAdd() {
+            return !saving && !picked().isEmpty();
+        }
+
+        /** Adds what was found; one already listed keeps the player's choices. */
+        AddConfigs withFound(List<Candidate> found) {
+            List<Candidate> all = new ArrayList<>(candidates);
+            for (Candidate candidate : found) {
+                if (all.stream().noneMatch(known -> known.key().equals(candidate.key()))) all.add(candidate);
+            }
+            return new AddConfigs(packId, all, false, saving, error);
+        }
+
+        AddConfigs withChange(String key, UnaryOperator<Candidate> change) {
+            return new AddConfigs(packId, candidates.stream()
+                .map(candidate -> candidate.key().equals(key) ? change.apply(candidate) : candidate).toList(),
+                scanning, saving, error);
+        }
+
+        AddConfigs withSaving() {
+            return new AddConfigs(packId, candidates, scanning, true, null);
+        }
+
+        AddConfigs withError(SyncFailure failure) {
+            return new AddConfigs(packId, candidates, false, false, failure);
         }
     }
 

@@ -5,6 +5,7 @@ import hopsync.core.event.SyncEvent;
 import hopsync.core.failure.SyncFailures;
 import hopsync.core.manifest.Manifest;
 import hopsync.core.pack.Pack;
+import hopsync.core.sync.ConfigUnits;
 import hopsync.core.pack.PackRegistry;
 import hopsync.core.pack.PackSource;
 import hopsync.core.port.ModCatalog;
@@ -12,7 +13,9 @@ import hopsync.core.port.SecretStore;
 import hopsync.core.session.PackSessions;
 import hopsync.core.session.UpdateState;
 import hopsync.core.usecase.DefinitionResolver;
+import hopsync.core.port.PackOwnership;
 import hopsync.core.usecase.PackEditor;
+import hopsync.core.usecase.PackImporter;
 import hopsync.core.usecase.PackPublishing;
 import hopsync.desktop.config.AppVersion;
 import hopsync.desktop.config.ReleaseVersion;
@@ -71,11 +74,14 @@ public final class Effects {
      * @param secrets      the system keychain, holding the GitHub token
      * @param gitHub       signs the player in to GitHub
      * @param publishing   publishes created packs
+     * @param importer     brings a published pack back for editing
+     * @param ownership    tells which published packs are the player's
      * @param releases     HopSync's own releases, to offer a newer version
      */
     public Effects(Store store, PackRegistry registry, PackSessions sessions, ManifestService manifests,
                    ModCatalog catalog, DefinitionResolver createdPacks, PackEditor editor, SecretStore secrets,
-                   GitHubAuth gitHub, PackPublishing publishing, ReleaseFeed releases, ModLoadService modLoadService,
+                   GitHubAuth gitHub, PackPublishing publishing, PackImporter importer, PackOwnership ownership,
+                   ReleaseFeed releases, ModLoadService modLoadService,
                    InstanceFinder instances, Executor background, Path settingsFile, Clock clock, Runnable exit) {
         this.store = store;
         this.createdPacks = createdPacks;
@@ -90,7 +96,8 @@ public final class Effects {
         this.background = background;
         this.clock = clock;
         this.exit = exit;
-        this.sheets = new SheetEffects(store, registry, manifests, catalog, editor, instances, background, settingsFile,
+        this.sheets = new SheetEffects(store, registry, manifests, catalog, editor, importer, ownership, instances,
+            background, settingsFile,
             this::reloadPacks, packId -> sessions.get(packId).startUpdate(),
             packId -> sessions.get(packId).cancelUpdate(),
             packId -> sessions.get(packId).getPhase() == UpdateState.Phase.APPLYING);
@@ -115,7 +122,8 @@ public final class Effects {
             case UiAction.CheckAll a -> state.packs().values().stream()
                 .filter(pack -> !pack.phase().isBusy())
                 .forEach(pack -> sessions.get(pack.packId()).startUpdate());
-            case UiAction.ConfirmPlan a -> sessions.get(a.packId()).confirmPlan();
+            case UiAction.ConfirmPlan a -> sessions.get(a.packId())
+                .confirmPlan(state.packs().get(a.packId()).optionalPicks());
             case UiAction.DismissPlan a -> sessions.get(a.packId()).cancelUpdate();
             case UiAction.CancelUpdate a -> sessions.get(a.packId()).cancelUpdate();
             case UiAction.ContinueUpdate a -> sessions.get(a.packId()).continueUpdate(a.files());
@@ -149,6 +157,10 @@ public final class Effects {
                 a.versionId()), null);
             case UiAction.RemoveModFromPack a -> editPack(a.packId(), () -> editor.remove(a.packId(), a.slugOrFile(),
                 a.ownJar()), Messages.get("toast.modRemoved", a.name()));
+            case UiAction.SetConfigMode a -> editPack(a.packId(), () -> editor.setConfigMode(a.packId(),
+                ConfigUnits.Unit.fromKey(a.unitKey()), a.mode()), null);
+            case UiAction.RemoveConfig a -> editPack(a.packId(), () -> editor.removeConfig(a.packId(),
+                ConfigUnits.Unit.fromKey(a.unitKey())), Messages.get("toast.configRemoved", a.name()));
             case UiAction.ResizeLibrary a -> background.execute(() -> registry.rememberLibraryWidth(a.width()));
             case UiAction.ConnectGitHub a -> accounts.run(action, state);
             case UiAction.CancelGitHubConnect a -> accounts.run(action, state);
@@ -217,8 +229,10 @@ public final class Effects {
         String name = Optional.ofNullable(state.packs().get(packId)).map(PackUiState::displayName).orElse(packId);
         sessions.drop(packId);
         Optional<String> link = registry.find(packId).flatMap(Pack::link);
+        // A published pack comes back from its repository; one only on this computer keeps its definition
+        boolean recoverable = state.packs().get(packId) != null && state.packs().get(packId).published();
         try {
-            registry.remove(packId);
+            registry.remove(packId, recoverable);
             // The cached manifest is HopSync's own file, unless another pack still uses the same link
             link.filter(url -> registry.packs().stream().noneMatch(other -> other.link().filter(url::equals).isPresent()))
                 .ifPresent(manifests::forget);
