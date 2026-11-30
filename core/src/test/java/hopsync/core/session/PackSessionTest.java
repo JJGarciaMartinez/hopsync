@@ -389,8 +389,7 @@ class PackSessionTest {
         assertFalse(registry.choices(pack.id()).get("game:options.txt").accepted());
 
         coordinator.startUpdate();
-        next(SyncEvent.UpToDate.class);
-        assertEquals(1, ((SyncEvent.UpToDate) all.get(all.size() - 1)).plan().skipped().size());
+        assertEquals(1, next(SyncEvent.UpToDate.class).plan().skipped().size());
 
         served = manifest(List.of(), List.of(serveGameFile("options.txt", "creator v2")));
         coordinator.startUpdate();
