@@ -50,7 +50,7 @@ import java.util.function.Consumer;
  * into the pack.
  */
 public final class AddConfigsView extends JPanel implements SheetParts.SheetView {
-    private static final int LIST_HEIGHT = 120;
+    private static final int LIST_HEIGHT = 80;
     private static final int MODE_WIDTH = 170;
     private static final int ROW_ARC = 12;
 
@@ -116,7 +116,15 @@ public final class AddConfigsView extends JPanel implements SheetParts.SheetView
             ButtonStyle.apply(add, ButtonStyle.PRIMARY);
             add.addActionListener(e -> dispatch.accept(new UiAction.ConfirmAddConfigs(sheet.packId())));
             add.setEnabled(sheet.canAdd());
-            bottom.add(SheetParts.footer(cancel, pick, add), BorderLayout.CENTER);
+            // One row at any width: "pick from the computer" on the left, the decision on the right
+            JPanel left = new JPanel(new BorderLayout());
+            left.setOpaque(false);
+            left.add(pick, BorderLayout.WEST);
+            JPanel footer = new JPanel(new BorderLayout());
+            footer.setOpaque(false);
+            footer.add(left, BorderLayout.WEST);
+            footer.add(SheetParts.footer(cancel, add), BorderLayout.EAST);
+            bottom.add(footer, BorderLayout.CENTER);
             revalidate();
             repaint();
         } finally {
